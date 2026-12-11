@@ -1,7 +1,11 @@
-"""教材用の架空イベント申込フォーム（main：脆弱性のある構成）。
+"""教材用の架空イベント申込フォーム（solution：多層修正済み）。
 
 実在のフォームサービスを再現したものではない。公表された構造（回答の概要を回答者に見せる設定が有効で、
-送信完了画面のリンクから他の申込者の回答概要が見えた）を、教材用に最小構成で作り直している。
+送信完了画面のリンクから他の申込者の回答概要が見えた）に対し、次の4層で修正している。
+  層1 設定：回答者への集計表示は既定で無効（db/init.sql の列既定値）。無効ならリンクも summary_url も出さない
+  層2 権限：集計画面は設定値にかかわらず、フォームのチームの管理者だけ（既定で拒否）
+  層3 表示：集計画面は選択式項目の件数だけ。自由記述（氏名・メール・質問）は管理者向けでも出さない
+  層4 運用：公開前チェック（集計表示が無効か）と作成者以外の承認がないと公開しない。公開後に有効化する変更も拒否
 """
 import html
 import os
@@ -16,9 +20,14 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field
 
 SERVICE_ID = "jusnity-form-summary-lab"
-VARIANT = "vulnerable-main"
+VARIANT = "hardened-solution"
 DATABASE_URL = os.environ["DATABASE_URL"]
 MAX_ANSWER_LEN = 500
+# 層3：集計画面に出してよいのは選択式の件数だけ
+SUMMARY_FIELD_TYPES = {"choice"}
+NO_STORE = {"Cache-Control": "no-store"}
+CHECK_SUMMARY = "summary_visible_to_respondents"
+CHECK_APPROVAL = "second_reviewer_approval_missing"
 
 app = FastAPI(title="Lab Event Form Portal", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -126,8 +135,18 @@ def validate_answers(fields: list[dict], answers: dict[str, Any]) -> dict[str, s
     return clean
 
 
+def prepublish_failures(form: dict) -> list[str]:
+    """層4：公開前チェック。公開してよければ空リストを返す。"""
+    failures = []
+    if form["show_summary_to_respondents"]:
+        failures.append(CHECK_SUMMARY)
+    if form["approved_by"] is None or form["approved_by"] == form["created_by"]:
+        failures.append(CHECK_APPROVAL)
+    return failures
+
+
 def render_summary(conn: psycopg.Connection, form: dict) -> str:
-    """回答の概要（項目別の集計画面）。行ごとの名簿ではなく、項目ごとの枠に並べる。"""
+    """回答の概要（項目別の集計画面）。層3：選択式の件数だけを出し、自由記述の本文は出さない。"""
     fields = load_fields(conn, form["form_id"])
     rows = conn.execute(
         "SELECT answers FROM lab_responses WHERE form_id = %s ORDER BY response_id", (form["form_id"],)
@@ -137,29 +156,27 @@ def render_summary(conn: psycopg.Connection, form: dict) -> str:
         f"<p id=\"total\" data-total=\"{len(rows)}\">回答数：{len(rows)}件</p>",
     ]
     for f in fields:
+        if f["field_type"] not in SUMMARY_FIELD_TYPES:
+            parts.append(
+                f"<section class=\"text-omitted\" data-field=\"{esc(f['field_key'])}\"><h2>{esc(f['label'])}</h2>"
+                "<p>自由記述の回答は集計画面に表示しません（個別の回答は管理者用の回答一覧で確認します）。</p></section>"
+            )
+            continue
         values = [r["answers"].get(f["field_key"], "") for r in rows]
-        if f["field_type"] == "choice":
-            counts = {opt: 0 for opt in f["options"]}
-            for v in values:
-                if v in counts:
-                    counts[v] += 1
-            trs = "".join(
-                f"<tr><th>{esc(opt)}</th>"
-                f"<td class=\"count\" data-field=\"{esc(f['field_key'])}\" data-option=\"{esc(opt)}\" data-count=\"{n}\">{n}件</td>"
-                f"<td>{'■' * n}</td></tr>"
-                for opt, n in counts.items()
-            )
-            parts.append(
-                f"<section class=\"chart\" data-field=\"{esc(f['field_key'])}\"><h2>{esc(f['label'])}</h2>"
-                f"<table>{trs}</table></section>"
-            )
-        else:
-            texts = [v for v in values if v]
-            lis = "".join(f"<li>{esc(t)}</li>" for t in texts)
-            parts.append(
-                f"<section class=\"text-list\" data-field=\"{esc(f['field_key'])}\"><h2>{esc(f['label'])}</h2>"
-                f"<p>{len(texts)}件の回答</p><ul>{lis}</ul></section>"
-            )
+        counts = {opt: 0 for opt in f["options"]}
+        for v in values:
+            if v in counts:
+                counts[v] += 1
+        trs = "".join(
+            f"<tr><th>{esc(opt)}</th>"
+            f"<td class=\"count\" data-field=\"{esc(f['field_key'])}\" data-option=\"{esc(opt)}\" data-count=\"{n}\">{n}件</td>"
+            f"<td>{'■' * n}</td></tr>"
+            for opt, n in counts.items()
+        )
+        parts.append(
+            f"<section class=\"chart\" data-field=\"{esc(f['field_key'])}\"><h2>{esc(f['label'])}</h2>"
+            f"<table>{trs}</table></section>"
+        )
     return page(f"{form['title']} 回答の概要", "".join(parts))
 
 
@@ -252,19 +269,16 @@ def complete(form_id: int, receipt: str = Query(min_length=1, max_length=40)) ->
 
 
 @app.get("/forms/{form_id}/summary", response_class=HTMLResponse)
-def summary(form_id: int, authorization: str | None = Header(default=None)) -> str:
+def summary(form_id: int, authorization: str | None = Header(default=None)) -> HTMLResponse:
     with db() as conn:
-        form = load_form(conn, form_id)
-        if form is None:
-            raise HTTPException(status_code=404, detail="not_found")
-        # 設定が有効なら誰でも集計画面を開ける（送信完了画面のリンクの先）
-        if not form["show_summary_to_respondents"]:
-            require_form_admin(conn, form_id, authorization)
-        return render_summary(conn, form)
+        # 層2：設定値を見ずに、まず管理者であることを確かめる（既定で拒否。存在しないフォームも 403 で同じ形）
+        _, form = require_form_admin(conn, form_id, authorization)
+        body = render_summary(conn, form)
+    return HTMLResponse(body, headers=NO_STORE)
 
 
 @app.get("/admin/api/forms/{form_id}/responses")
-def admin_responses(form_id: int, authorization: str | None = Header(default=None)) -> dict:
+def admin_responses(form_id: int, authorization: str | None = Header(default=None)) -> JSONResponse:
     with db() as conn:
         require_form_admin(conn, form_id, authorization)
         rows = conn.execute(
@@ -275,7 +289,7 @@ def admin_responses(form_id: int, authorization: str | None = Header(default=Non
         {"receipt_code": r["receipt_code"], "submitted_at": r["submitted_at"].isoformat(), "answers": r["answers"]}
         for r in rows
     ]
-    return {"form_id": form_id, "count": len(items), "responses": items}
+    return JSONResponse({"form_id": form_id, "count": len(items), "responses": items}, headers=NO_STORE)
 
 
 @app.post("/admin/api/forms", status_code=201)
@@ -314,7 +328,7 @@ def get_settings(form_id: int, authorization: str | None = Header(default=None))
 
 
 @app.patch("/admin/api/forms/{form_id}/settings")
-def patch_settings(form_id: int, payload: SettingsIn, authorization: str | None = Header(default=None)) -> dict:
+def patch_settings(form_id: int, payload: SettingsIn, authorization: str | None = Header(default=None)) -> JSONResponse:
     with db() as conn:
         _, form = require_form_admin(conn, form_id, authorization)
         title = payload.title if payload.title is not None else form["title"]
@@ -323,33 +337,56 @@ def patch_settings(form_id: int, payload: SettingsIn, authorization: str | None 
             if payload.show_summary_to_respondents is not None
             else form["show_summary_to_respondents"]
         )
-        conn.execute(
-            "UPDATE lab_forms SET title = %s, show_summary_to_respondents = %s WHERE form_id = %s",
-            (title, flag, form_id),
-        )
+        # 層4：公開中のフォームで集計表示を有効にする変更は、公開前チェックを迂回するので拒否する
+        if flag and form["status"] == "published":
+            return JSONResponse(
+                status_code=409, content={"detail": "prepublish_check_failed", "failures": [CHECK_SUMMARY]}
+            )
+        changed = title != form["title"] or flag != form["show_summary_to_respondents"]
+        if changed:
+            # 層4：承認のあとで設定が変わったら、承認をやり直す（下書きのときだけ。公開中は承認の記録を残す）
+            conn.execute(
+                "UPDATE lab_forms SET title = %s, show_summary_to_respondents = %s, "
+                "approved_by = CASE WHEN status = 'draft' THEN NULL ELSE approved_by END, "
+                "approved_at = CASE WHEN status = 'draft' THEN NULL ELSE approved_at END "
+                "WHERE form_id = %s",
+                (title, flag, form_id),
+            )
         form = load_form(conn, form_id)
-    return settings_view(form)
+    return JSONResponse(settings_view(form))
 
 
 @app.post("/admin/api/forms/{form_id}/approve")
-def approve(form_id: int, authorization: str | None = Header(default=None)) -> dict:
+def approve(form_id: int, authorization: str | None = Header(default=None)) -> JSONResponse:
     with db() as conn:
-        admin, _ = require_form_admin(conn, form_id, authorization)
+        admin, form = require_form_admin(conn, form_id, authorization)
+        # 層4：ダブルチェック。作成者が自分のフォームを承認することはできない
+        if admin["admin_id"] == form["created_by"]:
+            return JSONResponse(status_code=409, content={"detail": "self_approval_not_allowed"})
         conn.execute(
             "UPDATE lab_forms SET approved_by = %s, approved_at = now() WHERE form_id = %s",
             (admin["admin_id"], form_id),
         )
         form = load_form(conn, form_id)
-    return settings_view(form)
+    return JSONResponse(settings_view(form))
 
 
 @app.post("/admin/api/forms/{form_id}/publish")
 def publish(form_id: int, authorization: str | None = Header(default=None)) -> JSONResponse:
     with db() as conn:
         require_form_admin(conn, form_id, authorization)
-        # 公開前の確認なしに、そのまま公開する
-        conn.execute(
-            "UPDATE lab_forms SET status = 'published', published_at = now() WHERE form_id = %s", (form_id,)
-        )
+        # 層4：公開前チェックと公開を1つの UPDATE で行い、確認と公開の間に設定が変わる隙を作らない
+        row = conn.execute(
+            "UPDATE lab_forms SET status = 'published', published_at = now() "
+            "WHERE form_id = %s AND status = 'draft' AND show_summary_to_respondents = FALSE "
+            "AND approved_by IS NOT NULL AND approved_by <> created_by RETURNING form_id",
+            (form_id,),
+        ).fetchone()
         form = load_form(conn, form_id)
+    if row is None:
+        if form["status"] != "draft":
+            return JSONResponse(status_code=409, content={"detail": "not_draft"})
+        return JSONResponse(
+            status_code=409, content={"detail": "prepublish_check_failed", "failures": prepublish_failures(form)}
+        )
     return JSONResponse(settings_view(form))

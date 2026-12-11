@@ -30,8 +30,8 @@ CREATE TABLE lab_forms (
     team_id      INT NOT NULL REFERENCES lab_teams(team_id),
     title        TEXT NOT NULL,
     status       TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'published', 'closed')),
-    -- 回答者に「前の回答を表示」リンクと回答の概要（集計画面）を見せる設定。既定で有効になっている
-    show_summary_to_respondents BOOLEAN NOT NULL DEFAULT TRUE,
+    -- 層1（設定）：回答者に「前の回答を表示」リンクを出す設定は既定で無効。有効にするには明示の変更が要る
+    show_summary_to_respondents BOOLEAN NOT NULL DEFAULT FALSE,
     created_by   INT NOT NULL REFERENCES lab_admins(admin_id),
     approved_by  INT REFERENCES lab_admins(admin_id),
     approved_at  TIMESTAMPTZ,
