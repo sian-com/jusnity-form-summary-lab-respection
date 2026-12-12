@@ -6,7 +6,7 @@ RESPECTion! 推進委員会（事務局：産経新聞社）が2026年9月11日�
 
 > 参加申込フォームの設定において、「回答の概要を表示する（サマリー機能）」が有効になっていたため、送信完了画面に表示される「前の回答を表示」のリンクをクリックすると、他の申込者様のお名前やメールアドレス等の回答概要が閲覧できる状態となっておりました。
 
-解説記事（公式発表の整理・多層対策・AIエージェントによる修正の実測）：[https://jusnity.shian.space/blog/form-summary-lab-respection/](https://jusnity.shian.space/blog/form-summary-lab-respection/)
+解説記事は公開の準備中です。公開したら、このREADMEにリンクを追加します。
 
 > **重要な注意・利用境界（必ず確認してください）**
 >
@@ -87,8 +87,9 @@ docker compose up -d --build
 docker compose down -v
 ```
 
+`scripts/verify_fixed.sh`は`solution`ブランチの実装に合わせた検査です（列の既定値の書き方、拒否したときの応答の本文、集計画面の`id`や`data-count`属性など、出力の形まで見ます）。自分で直したコードに当てると、正しく直していても出力の形の違いで不合格になることがあります。その場合は、上の「4つの層を修正する」の条件を満たしているかで確かめてください。
+
 ## 関連リンク（Jusnity）
 
-- 解説記事：[https://jusnity.shian.space/blog/form-summary-lab-respection/](https://jusnity.shian.space/blog/form-summary-lab-respection/)
 - 実践演習の例題：[Jusnityの例題一覧](https://jusnity.shian.space/drills/)
 - 法人研修・相談：[お問い合わせ](https://jusnity.shian.space/contact/)
