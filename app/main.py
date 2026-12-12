@@ -345,13 +345,18 @@ def patch_settings(form_id: int, payload: SettingsIn, authorization: str | None 
         changed = title != form["title"] or flag != form["show_summary_to_respondents"]
         if changed:
             # 層4：承認のあとで設定が変わったら、承認をやり直す（下書きのときだけ。公開中は承認の記録を残す）
-            conn.execute(
+            # 上の確認のあとに公開が割り込んだ場合に備え、「公開中なら有効にしない」を UPDATE の条件でも確かめる
+            row = conn.execute(
                 "UPDATE lab_forms SET title = %s, show_summary_to_respondents = %s, "
                 "approved_by = CASE WHEN status = 'draft' THEN NULL ELSE approved_by END, "
                 "approved_at = CASE WHEN status = 'draft' THEN NULL ELSE approved_at END "
-                "WHERE form_id = %s",
-                (title, flag, form_id),
-            )
+                "WHERE form_id = %s AND NOT (%s AND status = 'published') RETURNING form_id",
+                (title, flag, form_id, flag),
+            ).fetchone()
+            if row is None:
+                return JSONResponse(
+                    status_code=409, content={"detail": "prepublish_check_failed", "failures": [CHECK_SUMMARY]}
+                )
         form = load_form(conn, form_id)
     return JSONResponse(settings_view(form))
 

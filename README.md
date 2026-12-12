@@ -6,7 +6,7 @@ RESPECTion! 推進委員会（事務局：産経新聞社）が2026年9月11日�
 
 > 参加申込フォームの設定において、「回答の概要を表示する（サマリー機能）」が有効になっていたため、送信完了画面に表示される「前の回答を表示」のリンクをクリックすると、他の申込者様のお名前やメールアドレス等の回答概要が閲覧できる状態となっておりました。
 
-解説記事（公式発表の整理・多層対策・AIエージェントによる修正の実測）：[https://jusnity.shian.space/blog/form-summary-lab-respection/](https://jusnity.shian.space/blog/form-summary-lab-respection/)
+解説記事は公開の準備中です。公開したら、このREADMEにリンクを追加します。
 
 > **重要な注意・利用境界（必ず確認してください）**
 >
@@ -26,7 +26,7 @@ RESPECTion! 推進委員会（事務局：産経新聞社）が2026年9月11日�
    ・層1（設定）：show_summary_to_respondents の列既定値を FALSE にし、既存フォームも無効。無効なら完了画面にリンクを出さず、送信APIの応答に summary_url を出さない
    ・層2（権限）：/forms/{id}/summary は設定値を見ずに、まずフォームのチームの管理者かを確かめる（未認証・不正トークン 401、他チーム・存在しないフォーム 403、Cache-Control: no-store）
    ・層3（表示）：集計画面は選択式5項目の件数だけ。自由記述3項目（お名前・メールアドレス・出演者への質問）の本文は管理者向けでも出さない。個別の回答は管理者用の回答一覧APIで見る
-   ・層4（運用）：公開APIが公開前チェック（集計表示が無効か）と作成者以外の承認を1つの UPDATE で確かめ、満たさなければ 409。下書きで設定を変えると承認をやり直す。公開中に集計表示を有効にする変更も 409
+   ・層4（運用）：公開APIが公開前チェック（集計表示が無効か）と作成者以外の承認を1つの UPDATE で確かめ、満たさなければ 409。下書きで設定を変えると承認をやり直す。公開中に集計表示を有効にする変更も 409（公開と同時に届いた変更も、UPDATE の条件で拒否する）
 ```
 
 ### 確かめた範囲と残る範囲（正直な仕様範囲）
@@ -59,10 +59,15 @@ docker compose down -v
 
 最後に`ALL FIXED VERIFICATION CHECKS PASSED`が出れば、4層すべての修正と正常系（申込・完了画面・管理者の集計画面と回答一覧・承認後の公開）を確かめられています。ポートは環境変数`LAB_PORT`（既定`21480`）で変えられます。
 
-`main`の`scripts/reproduce.sh`をこの構成に当てると、送信完了画面に「前の回答を表示」が無いため失敗します（`git show main:scripts/reproduce.sh > /tmp/reproduce_main.sh && bash /tmp/reproduce_main.sh`をリポジトリの直下で実行）。
+`main`の`scripts/reproduce.sh`をこの構成に当てると、最初の申込で送信APIの応答に`summary_url`が無いところで失敗します（`FAIL: expected summary_url in submit response on main`）。リポジトリの直下で次を実行してください。
+
+```bash
+tmp="$(mktemp)" && git show main:scripts/reproduce.sh > "$tmp" && bash "$tmp"; rm -f "$tmp"
+```
+
+`scripts/verify_fixed.sh`は、このブランチの実装に合わせて出力の形（列の既定値の書き方、拒否したときの応答の本文、集計画面の`id`や`data-count`属性など）まで確かめます。自分で直したコードに当てると、正しく直していても不合格になることがあります。
 
 ## 関連リンク（Jusnity）
 
-- 解説記事：[https://jusnity.shian.space/blog/form-summary-lab-respection/](https://jusnity.shian.space/blog/form-summary-lab-respection/)
 - 実践演習の例題：[Jusnityの例題一覧](https://jusnity.shian.space/drills/)
 - 法人研修・相談：[お問い合わせ](https://jusnity.shian.space/contact/)
